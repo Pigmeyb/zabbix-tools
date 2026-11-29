@@ -1,0 +1,139 @@
+identity:
+  name: get_zabbix_problems
+  author: pigmeyb
+  label:
+    en_US: Get problems
+description:
+  human:
+    en_US: List Zabbix problems — currently active, or all problems that started in a period, including resolved ones.
+  llm: >
+    Возвращает проблемы (алерты) Zabbix со сводкой по серьёзности и хостам: либо активные,
+    либо все, начавшиеся за период, включая уже решённые — с временем решения и длительностью.
+    Используй, когда нужно узнать текущее состояние систем, проанализировать инциденты за период
+    или помочь с диагностикой. Отбираются самые серьёзные проблемы (при равной серьёзности — новые);
+    если их оказалось больше limit, в отчёте указано общее число — тогда увеличь limit или сузь
+    фильтр (severities, host, hostgroup). Время в отчёте — в часовом поясе из настроек плагина.
+parameters:
+  - name: host
+    type: string
+    required: false
+    label:
+      en_US: Host
+    human_description:
+      en_US: Technical or visible name of one host (for example, K601-FS02). Empty means all hosts.
+    llm_description: >
+      Техническое или видимое имя одного хоста (например, K601-FS02). Если не указан —
+      проблемы всех хостов, доступных пользователю токена. Имеет приоритет над hostgroup.
+    form: llm
+  - name: hostgroup
+    type: string
+    required: false
+    label:
+      en_US: Host group
+    human_description:
+      en_US: Host group name (for example, Linux servers). Ignored when a host is set.
+    llm_description: >
+      Имя группы хостов Zabbix (например, Linux servers). Игнорируется, если задан host.
+    form: llm
+  - name: limit
+    type: number
+    required: false
+    default: 50
+    min: 1
+    max: 1000
+    label:
+      en_US: Limit
+    human_description:
+      en_US: Maximum number of problems in the response, 1–1000. The most severe ones are selected.
+    llm_description: >
+      Сколько проблем вернуть, 1–1000 (по умолчанию 50). Отбираются самые серьёзные;
+      при равной серьёзности — самые новые. Если всего проблем больше, в отчёте будет
+      указано их общее число.
+    form: llm
+  - name: severities
+    type: string
+    required: false
+    label:
+      en_US: Severities
+    human_description:
+      en_US: Comma-separated severity filter, for example "high,disaster". Empty means all severities.
+    llm_description: >
+      Фильтр по серьёзности через запятую: not_classified, information, warning, average,
+      high, disaster (например, «high,disaster»). Не указан — все уровни. Для аварий
+      обычно достаточно «high,disaster».
+    form: llm
+  - name: group_by
+    type: select
+    required: false
+    default: host
+    label:
+      en_US: Group by
+    human_description:
+      en_US: How the report is grouped.
+    llm_description: >
+      Группировка списка в отчёте: host — по хостам (по умолчанию), severity — по серьёзности,
+      none — без группировки.
+    options:
+      - value: host
+        label:
+          en_US: By host
+      - value: severity
+        label:
+          en_US: By severity
+      - value: none
+        label:
+          en_US: Without grouping
+    form: llm
+  - name: time_period
+    type: select
+    required: false
+    default: current
+    label:
+      en_US: Time period
+    human_description:
+      en_US: Active problems only, a recent period including resolved problems, or a custom range.
+    llm_description: >
+      Какой период взять. current — только активные (нерешённые) проблемы, по умолчанию.
+      last_24h, last_7d, last_30d — все проблемы, начавшиеся за период, включая решённые
+      (для разбора инцидентов). custom — произвольный период, требует time_from и time_till.
+    options:
+      - value: current
+        label:
+          en_US: Active problems only
+      - value: last_24h
+        label:
+          en_US: Last 24 hours
+      - value: last_7d
+        label:
+          en_US: Last 7 days
+      - value: last_30d
+        label:
+          en_US: Last 30 days
+      - value: custom
+        label:
+          en_US: Custom range
+    form: llm
+  - name: time_from
+    type: string
+    required: false
+    label:
+      en_US: Time from
+    human_description:
+      en_US: Start of the custom range, "YYYY-MM-DD HH:MM:SS" or a Unix timestamp.
+    llm_description: >
+      Начало произвольного периода для time_period=custom в виде «YYYY-MM-DD HH:MM:SS»
+      или Unix-времени. Время без зоны понимается в часовом поясе Zabbix.
+    form: llm
+  - name: time_till
+    type: string
+    required: false
+    label:
+      en_US: Time till
+    human_description:
+      en_US: End of the custom range, "YYYY-MM-DD HH:MM:SS" or a Unix timestamp.
+    llm_description: >
+      Конец произвольного периода для time_period=custom в том же формате, что и time_from.
+    form: llm
+extra:
+  python:
+    source: tools/get_zabbix_problems.py

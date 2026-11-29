@@ -1,0 +1,51 @@
+identity:
+  name: send_zabbix_event
+  author: pigmeyb
+  label:
+    en_US: Send event
+description:
+  human:
+    en_US: Send a custom value to a Zabbix trapper item (history.push) and confirm that Zabbix accepted it.
+  llm: >
+    Отправляет значение в Zabbix через history.push — в элемент данных типа «Zabbix trapper»
+    на указанном хосте. Используй, когда нужно передать в Zabbix событие, алерт или
+    произвольный текст из диалога (например, зафиксировать инцидент). Элемент с таким ключом
+    должен уже существовать на хосте и быть активным. Zabbix может отклонить значение —
+    тогда инструмент вернёт ошибку, и отправку нельзя считать успешной.
+parameters:
+  - name: host
+    type: string
+    required: true
+    label:
+      en_US: Host
+    human_description:
+      en_US: Technical name of the host in Zabbix (for example, K601-FS02).
+    llm_description: >
+      Техническое имя хоста в Zabbix (поле «Host name», например K601-FS02), не видимое имя.
+      Если точное имя неизвестно — спроси у пользователя: отправка возможна только на существующий хост.
+    form: llm
+  - name: key
+    type: string
+    required: true
+    label:
+      en_US: Item key
+    human_description:
+      en_US: Key of the "Zabbix trapper" item that receives the value (for example, dify.event).
+    llm_description: >
+      Ключ существующего на хосте элемента данных типа «Zabbix trapper» (например, dify.event).
+      Не придумывай ключ: если пользователь его не назвал — уточни.
+    form: llm
+  - name: value
+    type: string
+    required: true
+    label:
+      en_US: Value
+    human_description:
+      en_US: Text of the event, alert or any data to send.
+    llm_description: >
+      Текст события, алерта или данные для отправки. Передавай само содержимое, а не пересказ;
+      время отправки Zabbix проставляет сам.
+    form: llm
+extra:
+  python:
+    source: tools/send_zabbix_event.py

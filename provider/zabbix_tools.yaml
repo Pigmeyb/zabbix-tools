@@ -1,0 +1,46 @@
+identity:
+  author: pigmeyb
+  name: zabbix_tools
+  label:
+    en_US: Zabbix Tools
+  description:
+    en_US: Send custom events to Zabbix trapper items and analyze current or historical problems.
+  icon: icon.svg
+  tags:
+    - utilities
+credentials_for_provider:
+  zabbix_url:
+    type: text-input
+    required: true
+    label:
+      en_US: Zabbix API URL
+    placeholder:
+      en_US: http://<zabbix-host>/api_jsonrpc.php
+    help:
+      en_US: Address of the Zabbix frontend or of api_jsonrpc.php. If the path is omitted, /api_jsonrpc.php is appended automatically.
+  zabbix_api_token:
+    type: secret-input
+    required: true
+    label:
+      en_US: API token
+    placeholder:
+      en_US: Zabbix API token (Users → API tokens)
+    help:
+      en_US: Token of a dedicated Zabbix user with Read access to the required host groups. Do not use a Super admin token.
+    url: https://www.zabbix.com/documentation/7.4/en/manual/web_interface/user_profile
+  timezone:
+    type: text-input
+    required: false
+    default: Europe/Moscow
+    label:
+      en_US: Time zone
+    placeholder:
+      en_US: Europe/Moscow
+    help:
+      en_US: Time zone of the Zabbix server, an IANA name (Europe/Moscow) or a fixed offset (+03:00). Used to display and parse time.
+tools:
+  - tools/send_zabbix_event.yaml
+  - tools/get_zabbix_problems.yaml
+extra:
+  python:
+    source: provider/zabbix_tools.py
