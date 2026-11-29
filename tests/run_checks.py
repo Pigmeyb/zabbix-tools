@@ -176,7 +176,12 @@ class FakeZabbix:
                 hosts = [host for host in hosts if str(host.get(field, "")).lower() in wanted]
             if params.get("countOutput"):
                 return str(len(hosts))
-            return [{k: host[k] for k in params.get("output", ["hostid"]) if k != "extend"} for host in hosts]
+            result = [{k: host[k] for k in params.get("output", ["hostid"]) if k != "extend"} for host in hosts]
+            if params.get("selectGroups"):
+                names = {group["groupid"]: group["name"] for group in self.groups}
+                for entry, host in zip(result, hosts):
+                    entry["groups"] = [{"groupid": g, "name": names.get(g, g)} for g in host.get("groups", [])]
+            return result
 
         if method == "hostgroup.get":
             groups = [group for group in self.groups if self.visible_hosts]
@@ -419,8 +424,10 @@ def main() -> int:
     creds = {**GOOD, "zabbix_url": base + "/zabbix"}  # без api_jsonrpc.php — путь должен добавиться сам
 
     def invoke(tool: str, params: dict[str, Any], credentials: dict[str, Any] = creds) -> tuple[str, Any]:
+        # include_json=True по умолчанию: существующие проверки смотрят JSON-выход;
+        # поведение по умолчанию (без JSON) проверяется отдельным кейсом ниже.
         fake.calls.clear()
-        request = ToolInvokeRequest(user_id="checks", provider=PROVIDER, tool=tool, credentials=dict(credentials), tool_parameters=params)
+        request = ToolInvokeRequest(user_id="checks", provider=PROVIDER, tool=tool, credentials=dict(credentials), tool_parameters={**params, "include_json": True})
         messages = list(executor.invoke_tool(session, request))
         text = "\n".join(m.message.text for m in messages if m.type.name == "TEXT")
         data = next((m.message.json_object for m in reversed(messages) if m.type.name == "JSON"), None)
@@ -472,6 +479,15 @@ def main() -> int:
     check.lacks(text, "• Хост: ", "при группировке по хостам строка «Хост» не дублируется")
     check.that(all("recent" not in call for call in calls_of("problem.get")), "recent не передаётся в problem.get")
     check.eq(len(calls_of("trigger.get")), 1, "trigger.get вызван один раз")
+    check.eq(data["problems"][2]["groups"], ["Linux servers"], "группы в JSON: K601-FS02")
+    check.eq(data["problems"][0]["groups"], ["Linux servers", "Discovered hosts"], "группы в JSON: K601-DB01, две группы")
+    check.has(text, "• Группы: Linux servers", "группы в текстовом отчёте")
+    check.that(any(call.get("selectGroups") for call in calls_of("host.get")), "host.get с selectGroups вызван для обогащения")
+    # Поведение по умолчанию: без include_json JSON-сообщения в ответе нет.
+    # (отдельный вызов после проверки счётчиков: он добавит свои trigger.get/problem.get)
+    default_messages = list(executor.invoke_tool(session, ToolInvokeRequest(user_id="checks", provider=PROVIDER, tool="get_zabbix_problems", credentials=dict(creds), tool_parameters={})))
+    check.that(not any(m.type.name == "JSON" for m in default_messages), "include_json по умолчанию выключен: JSON в ответе нет")
+    check.that(any(m.type.name == "TEXT" for m in default_messages), "include_json по умолчанию: текстовый отчёт есть")
     if args.show:
         print("\n" + text + "\n")
 

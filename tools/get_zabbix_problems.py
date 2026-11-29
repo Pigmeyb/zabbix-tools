@@ -69,6 +69,15 @@ def _parse_int(value: Any, name: str, *, default: int, high: int) -> int:
     return max(1, min(high, number))
 
 
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    """Логический параметр: из узла «Tool» приходит bool, из агента — строка."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "да")
+
+
 def _parse_options(tool_parameters: dict[str, Any]) -> _Options:
     period = text(tool_parameters.get("time_period")).lower() or "current"
     period = PERIOD_ALIASES.get(period, period)
@@ -108,6 +117,7 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
     def _invoke(self, tool_parameters: dict[str, Any]) -> Generator[ToolInvokeMessage, None, None]:
         try:
             options = _parse_options(tool_parameters)
+            include_json = _parse_bool(tool_parameters.get("include_json"))
             client, tz = self._connect()
             problems, total = self._load(client, tz, options)
         except (ZabbixApiError, ValueError) as error:
@@ -118,7 +128,10 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
             yield from self._failure(UNEXPECTED_ERROR)
             return
         yield self.create_text_message(self._text_report(problems, tz, options, total))
-        yield self.create_json_message(self._payload(problems, tz, options, total))
+        # JSON по умолчанию не отдаём: агенту достаточно текста, а дубль отчёта
+        # занимает контекст модели. JSON нужен узлу «Tool» в workflow.
+        if include_json:
+            yield self.create_json_message(self._payload(problems, tz, options, total))
 
     def _load(self, client: ZabbixClient, tz: tzinfo, options: _Options) -> "tuple[list[dict], int]":
         """Возвращает проблемы (не больше limit, самые серьёзные) и сколько их всего в выборке."""
@@ -263,6 +276,24 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
             if isinstance(trigger, dict) and trigger.get("hosts")
         }
 
+        # Группы хостов для колонки «Группа хостов» и JSON.
+        host_ids = sorted({str(host.get("hostid")) for host in host_by_trigger.values() if host.get("hostid")})
+        groups_by_host: dict[str, str] = {}
+        if host_ids:
+            hosts = client.call(
+                "host.get",
+                {"hostids": host_ids, "output": ["hostid"], "selectGroups": ["name"]},
+            )
+            for host in hosts or []:
+                if not isinstance(host, dict) or not host.get("hostid"):
+                    continue
+                names = [
+                    str(group.get("name") or "")
+                    for group in host.get("groups") or []
+                    if isinstance(group, dict) and group.get("name")
+                ]
+                groups_by_host[str(host["hostid"])] = ", ".join(names)
+
         resolved_at_by_event: dict[str, int] = {}
         if method == "event.get":
             recovery_ids = sorted(
@@ -286,12 +317,19 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
                 resolved_at = resolved_at_by_event.get(str(event.get("r_eventid")))
             ended = resolved_at or now
             host = host_by_trigger.get(str(event.get("objectid")), {})
+            groups_list = [
+                part.strip()
+                for part in groups_by_host.get(str(host.get("hostid")), "").split(", ")
+                if part.strip()
+            ]
             items.append(
                 {
                     "eventid": str(event.get("eventid", "")),
                     "name": str(event.get("name") or "").strip() or f"Проблема по триггеру #{event.get('objectid')}",
                     "severity": max(0, min(len(SEVERITY_KEYS) - 1, _to_int(event.get("severity")))),
                     "host": str(host.get("name") or host.get("host") or "—"),
+                    "groups_list": groups_list,
+                    "groups": ", ".join(groups_list),
                     "started_ts": clock,
                     "started_at": format_ts(clock, tz),
                     "resolved_ts": resolved_at,

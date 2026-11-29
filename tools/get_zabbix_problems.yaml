@@ -137,6 +137,19 @@ parameters:
     llm_description: >
       Конец произвольного периода для time_period=custom в том же формате, что и time_from.
     form: llm
+  - name: include_json
+    type: boolean
+    required: false
+    default: false
+    form: form
+    label:
+      en_US: Include JSON output
+    human_description:
+      en_US: Also return the structured JSON payload (needed by workflow "Tool" nodes). Off by default to save the agent's context window.
+    llm_description: >
+      Не включать: агенту достаточно текстового отчёта, а JSON-дубль занимает контекст
+      модели. Включать только для узла «Инструмент» в workflow, которому нужны
+      структурированные данные (тогда они появятся в выходе json узла).
 extra:
   python:
     source: tools/get_zabbix_problems.py

@@ -92,6 +92,8 @@ def _problem_lines(index: int, item: dict, *, show_host: bool, historical: bool)
     ]
     if show_host:
         lines.append(f"   • Хост: {item['host']}")
+    if item.get("groups"):
+        lines.append(f"   • Группы: {item['groups']}")
     started = f"   • Время начала: {item['started_at']}"
     if item["acknowledged"]:
         started += " (подтверждено)"
@@ -214,6 +216,7 @@ def build_payload(
                 "ack_message": item["ack_message"],
                 "opdata": item["opdata"],
                 "suppressed": item["suppressed"],
+                "groups": item["groups_list"],
             }
             for item in items
         ],
