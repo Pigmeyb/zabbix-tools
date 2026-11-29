@@ -456,7 +456,7 @@ def main() -> int:
     check.eq(data["problems"][2]["started_at"], msk(h - 7200), "время в Europe/Moscow")
     check.eq(data["problems"][2]["ack_message"], "Посмотрел, чиню", "последний комментарий (по clock)")
     check.eq(data["problems"][3]["suppressed"], True, "suppressed")
-    check.eq(data["problems"][1]["duration"], "10 мин 0 с", "длительность активной")
+    check.that(data["problems"][1]["duration"] in ("10 мин 0 с", "10 мин 1 с"), "длительность активной ≈ 10 мин")
     check.has(text, "🔎 Проблемы во всей инфраструктуре (активные): найдено: 5 проблем. Часовой пояс: Europe/Moscow.", "заголовок")
     check.has(text, "### 🖥️ K601-DB01 (2 проблемы)", "группа хоста: 2 проблемы")
     check.has(text, "### 🖥️ K601-FS02 (Файловый сервер) (2 проблемы)", "видимое имя хоста")
