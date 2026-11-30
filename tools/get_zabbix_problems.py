@@ -119,7 +119,7 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
             options = _parse_options(tool_parameters)
             include_json = _parse_bool(tool_parameters.get("include_json"))
             client, tz = self._connect()
-            problems, total = self._load(client, tz, options)
+            problems, total, filtered_disabled = self._load(client, tz, options)
         except (ZabbixApiError, ValueError) as error:
             yield from self._failure(str(error))
             return
@@ -127,14 +127,14 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
             logger.exception("get_zabbix_problems: непредвиденная ошибка")
             yield from self._failure(UNEXPECTED_ERROR)
             return
-        yield self.create_text_message(self._text_report(problems, tz, options, total))
+        yield self.create_text_message(self._text_report(problems, tz, options, total, filtered_disabled))
         # JSON по умолчанию не отдаём: агенту достаточно текста, а дубль отчёта
         # занимает контекст модели. JSON нужен узлу «Tool» в workflow.
         if include_json:
-            yield self.create_json_message(self._payload(problems, tz, options, total))
+            yield self.create_json_message(self._payload(problems, tz, options, total, filtered_disabled))
 
-    def _load(self, client: ZabbixClient, tz: tzinfo, options: _Options) -> "tuple[list[dict], int]":
-        """Возвращает проблемы (не больше limit, самые серьёзные) и сколько их всего в выборке."""
+    def _load(self, client: ZabbixClient, tz: tzinfo, options: _Options) -> "tuple[list[dict], int, int]":
+        """Возвращает проблемы (не больше limit), сколько их всего и сколько скрыто по отключённым триггерам/хостам."""
         # problem.get отдаёт только открытые и недавно решённые проблемы; история за период
         # (включая давние решённые) доступна через event.get.
         historical = options.period != "current"
@@ -160,10 +160,13 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
             params["time_from"], params["time_till"] = options.period_from, options.period_till
 
         events, maybe_more = self._fetch_by_severity(client, method, params, options)
-        total = len(events)
+        items, filtered_disabled = self._enrich(client, tz, events, method)
+        total = len(items)
         if maybe_more:
+            # Серверный подсчёт включает и скрытые по отключённым триггерам — итог может
+            # быть чуть больше показанного, это осознанно (лучше честное «больше»).
             total = self._count_total(client, method, params, options)
-        if not events and not options.host and not options.hostgroup:
+        if not items and not options.host and not options.hostgroup:
             # «Проблем нет» и «нет доступа к хостам» выглядят одинаково: Zabbix в обоих
             # случаях возвращает пустой список. Проверяем, что хосты вообще видны.
             if _to_int(client.call("host.get", {"output": ["hostid"], "countOutput": True})) == 0:
@@ -171,7 +174,7 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
                     "Список проблем пуст, потому что у пользователя API-токена нет доступа ни к одному хосту. "
                     "Выдайте его группе пользователей права Read на группы хостов в Zabbix."
                 )
-        return self._enrich(client, tz, events, method), total
+        return items, total, filtered_disabled
 
     @staticmethod
     def _apply_scope(client: ZabbixClient, options: _Options, params: dict[str, Any]) -> None:
@@ -256,11 +259,16 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
         return _to_int(client.call(method, count_params))
 
     @staticmethod
-    def _enrich(client: ZabbixClient, tz: tzinfo, events: list[dict], method: str) -> list[dict]:
-        """Добавляет к событиям хост, время решения, длительность и комментарий; сортирует."""
+    def _enrich(client: ZabbixClient, tz: tzinfo, events: list[dict], method: str) -> "tuple[list[dict], int]":
+        """Добавляет к событиям хост, время решения, длительность и комментарий; сортирует.
+
+        Запрашивает только триггеры, которые мониторятся прямо сейчас (monitored=True):
+        проблемы по отключённым триггерам/хостам Zabbix держит в problem/event API,
+        поэтому их отсеиваем здесь и возвращаем количество скрытых.
+        """
         events = [event for event in events if isinstance(event, dict)]
         if not events:
-            return []
+            return [], 0
 
         triggers = client.call(
             "trigger.get",
@@ -268,6 +276,7 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
                 "triggerids": sorted({str(event["objectid"]) for event in events if event.get("objectid")}),
                 "output": ["triggerid"],
                 "selectHosts": ["hostid", "host", "name"],
+                "monitored": True,
             },
         )
         host_by_trigger = {
@@ -275,6 +284,11 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
             for trigger in triggers or []
             if isinstance(trigger, dict) and trigger.get("hosts")
         }
+        # Триггер не вернулся → он отключён, хост не мониторится или сам триггер удалён.
+        filtered_disabled = sum(1 for event in events if str(event.get("objectid")) not in host_by_trigger)
+        events = [event for event in events if str(event.get("objectid")) in host_by_trigger]
+        if not events:
+            return [], filtered_disabled
 
         # Группы хостов для колонки «Группа хостов» и JSON.
         host_ids = sorted({str(host.get("hostid")) for host in host_by_trigger.values() if host.get("hostid")})
@@ -344,9 +358,9 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
             )
         # Сначала серьёзнее, при равной серьёзности — новее.
         items.sort(key=lambda item: (-item["severity"], -item["started_ts"], -_to_int(item["eventid"])))
-        return items
+        return items, filtered_disabled
 
-    def _text_report(self, problems: list[dict], tz: tzinfo, options: _Options, total: int) -> str:
+    def _text_report(self, problems: list[dict], tz: tzinfo, options: _Options, total: int, filtered_disabled: int = 0) -> str:
         if options.period == "custom":
             period_title = (
                 f"(с {format_ts(options.period_from, tz)} по {format_ts(options.period_till, tz)}, включая решённые)"
@@ -360,7 +374,9 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
                 where = f"в группе «{options.hostgroup}» "
             else:
                 where = "во всей инфраструктуре Zabbix "
-            return f"✅ {where}{period_title} нет проблем."
+            return f"✅ {where}{period_title} нет проблем." + (
+                f" 🚫 Скрыто по отключённым триггерам/хостам: {filtered_disabled}." if filtered_disabled else ""
+            )
         if options.host:
             scope_title = f"на хосте **{options.host_label}**"
         elif options.hostgroup:
@@ -376,9 +392,10 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
             total=total,
             limit=options.limit,
             timezone=str(tz),
+            filtered_disabled=filtered_disabled,
         )
 
-    def _payload(self, problems: list[dict], tz: tzinfo, options: _Options, total: int) -> dict:
+    def _payload(self, problems: list[dict], tz: tzinfo, options: _Options, total: int, filtered_disabled: int = 0) -> dict:
         def fmt(value: int | None) -> str | None:
             return format_ts(value, tz) if value is not None else None
 
@@ -392,4 +409,5 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
             period_till=fmt(options.period_till),
             timezone=str(tz),
             total=total,
+            filtered_disabled=filtered_disabled,
         )

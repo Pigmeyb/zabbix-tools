@@ -67,6 +67,7 @@ class FakeZabbix:
             "203": {"triggerid": "203", "description": "Zabbix agent is not available (for 3m)", "hosts": ["102"]},
             "204": {"triggerid": "204", "description": "Interface ether1(): Link down", "hosts": ["103"]},
             "205": {"triggerid": "205", "description": "Service down", "hosts": ["102"]},
+            "206": {"triggerid": "206", "description": "Old noise problem", "hosts": ["102"], "enabled": False},
         }
         self.events: list[dict[str, Any]] = []
 
@@ -100,6 +101,8 @@ class FakeZabbix:
         problem(1008, "201", "Disk space is critically low (used > 90%)", 4, h - 72000, resolved_after=1500,
                 acknowledged="1", acknowledges=[{"clock": str(h - 70600), "message": "Помог перезапуск", "action": "12", "userid": "1"}])
         problem(1009, "202", "High CPU utilization (over 90% for 1m)", 1, h - 864000, resolved_after=3600)
+        # Проблема отключённого триггера: Zabbix API её возвращает, плагин должен отфильтровать.
+        problem(1011, "206", "Old noise problem", 2, h - 900)
         # Внутреннее событие (не триггер) — в отчёт попадать не должно.
         self.events.append({"eventid": "1010", "source": 3, "object": 2, "objectid": "9001", "value": 1,
                             "name": "Item is not supported", "severity": "1", "clock": str(h - 600), "ns": "0",
@@ -223,7 +226,8 @@ class FakeZabbix:
             return [
                 {"triggerid": trigger["triggerid"], "description": trigger["description"],
                  "hosts": [{k: host[k] for k in params["selectHosts"]} for host in self.hosts if host["hostid"] in trigger["hosts"]]}
-                for tid, trigger in self.triggers.items() if tid in ids
+                for tid, trigger in self.triggers.items()
+                if tid in ids and (not params.get("monitored") or trigger.get("enabled", True))
             ]
 
         if method == "history.push":
@@ -488,20 +492,25 @@ def main() -> int:
     default_messages = list(executor.invoke_tool(session, ToolInvokeRequest(user_id="checks", provider=PROVIDER, tool="get_zabbix_problems", credentials=dict(creds), tool_parameters={})))
     check.that(not any(m.type.name == "JSON" for m in default_messages), "include_json по умолчанию выключен: JSON в ответе нет")
     check.that(any(m.type.name == "TEXT" for m in default_messages), "include_json по умолчанию: текстовый отчёт есть")
+    # Проблемы отключённых триггеров/хостов скрыты, число раскрыто в отчёте.
+    check.eq(data["filtered_disabled"], 1, "проблема отключённого триггера скрыта, счётчик")
+    check.has(text, "🚫 Скрыто по отключённым триггерам/хостам: 1", "примечание о скрытых в текстовом отчёте")
+    check.lacks(text, "Old noise problem", "проблема отключённого триггера не в отчёте")
     if args.show:
         print("\n" + text + "\n")
 
     print("\n[4] Лимит: самые серьёзные, честное общее число")
     text, data = invoke("get_zabbix_problems", {"limit": "2"})
     check.eq([p["severity"] for p in data["problems"]], ["disaster", "high"], "limit=2 (строкой): disaster + самый новый high")
-    check.eq((data["total"], data["shown"]), (5, 2), "total из countOutput, shown=2")
-    check.has(text, "найдено: 5 проблем, показано: 2 самых серьёзных (limit=2)", "заголовок с лимитом")
-    check.has(text, "⚠️ Отчёт неполный: за пределами limit осталось 3", "предупреждение о неполноте")
+    check.eq((data["total"], data["shown"]), (6, 2), "total из countOutput, shown=2")
+    check.has(text, "найдено: 6 проблем, показано: 2 самых серьёзных (limit=2)", "заголовок с лимитом")
+    check.has(text, "⚠️ Отчёт неполный: за пределами limit осталось 4", "предупреждение о неполноте")
     check.has(text, "Сводка по серьёзности (по показанным)", "сводка помечена как неполная")
     text, data = invoke("get_zabbix_problems", {"limit": 3.0})
     check.eq([p["severity"] for p in data["problems"]], ["disaster", "high", "high"], "limit=3.0 (числом)")
-    _, data = invoke("get_zabbix_problems", {"limit": 5})
-    check.eq((data["total"], data["shown"]), (5, 5), "limit равен числу проблем: обрезки нет")
+    _, data = invoke("get_zabbix_problems", {"limit": 8})
+    check.eq((data["total"], data["shown"]), (5, 5), "limit 8 > числа проблем: обрезки нет, скрытая отфильтрована")
+    check.eq(data["filtered_disabled"], 1, "limit 8: скрытая по отключённому триггеру, счётчик")
     _, data = invoke("get_zabbix_problems", {"limit": 1000})
     check.eq((data["total"], data["shown"]), (5, 5), "limit больше числа проблем")
     check.eq(len(calls_of("problem.get")), 6, "limit больше числа проблем: 6 запросов по уровням, без countOutput")
@@ -590,7 +599,7 @@ def main() -> int:
     check.eq(data["total"], 9, "last_month = 30 дней")
     text, data = invoke("get_zabbix_problems", {"time_period": "last_30d", "limit": 2})
     check.eq([p["severity"] for p in data["problems"]], ["disaster", "disaster"], "история: самые серьёзные за 30 дней")
-    check.eq((data["total"], data["shown"]), (9, 2), "история: total через countOutput")
+    check.eq((data["total"], data["shown"]), (10, 2), "история: total через countOutput (включая скрытые по отключённым)")
     text, data = invoke("get_zabbix_problems", {"time_period": "yesterday"})
     check.has(text, "Неизвестный период time_period=«yesterday»", "неизвестный период")
     text, data = invoke("get_zabbix_problems", {"time_period": "last_24h", "host": "K601-AP07", "severities": "warning"})
@@ -608,7 +617,7 @@ def main() -> int:
     ):
         _, data = invoke("get_zabbix_problems", {"time_period": "custom", "time_from": start, "time_till": h + 3600})
         check.eq((data["period"]["from"], data["period"]["till"]), (expected_from, msk(h + 3600)), f"custom {label}: границы")
-        check.eq(data["total"], 5, f"custom {label}: 5 проблем (A1, A3, A4, A5, R1)")
+        check.eq(data["total"], 5, f"custom {label}: 5 проблем (A1, A3, A4, A5, R1); N1 скрыта по отключённому триггеру")
     _, data = invoke("get_zabbix_problems", {"time_period": "custom", "time_from": "2026-01-01T00:00:00+03:00", "time_till": "2026-12-31"})
     check.eq(data["period"]["till"], "2026-12-31 00:00:00", "custom: явная зона ISO и дата без времени")
     for label, params in (

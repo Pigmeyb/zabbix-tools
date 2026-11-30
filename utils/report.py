@@ -123,6 +123,7 @@ def render_report(
     total: int,
     limit: int,
     timezone: str,
+    filtered_disabled: int = 0,
 ) -> str:
     """Текстовый отчёт (markdown): заголовок, сводки и список проблем с группировкой."""
     shown = len(items)
@@ -131,6 +132,8 @@ def render_report(
     if incomplete:
         found += f", показано: {shown} самых серьёзных (limit={limit})"
     lines = [f"🔎 Проблемы {scope_title} {period_title}: {found}. Часовой пояс: {timezone}."]
+    if filtered_disabled:
+        lines.append(f"🚫 Скрыто по отключённым триггерам/хостам: {filtered_disabled} — в статистике не учтены.")
     if incomplete:
         lines += [
             "",
@@ -185,6 +188,7 @@ def build_payload(
     period_till: str | None,
     timezone: str,
     total: int,
+    filtered_disabled: int = 0,
 ) -> dict:
     """Те же данные в структурированном виде — для переменных узла «Инструмент» в workflow."""
     active = sum(1 for item in items if item["resolved_at"] is None)
@@ -197,6 +201,7 @@ def build_payload(
         "timezone": timezone,
         "total": total,
         "shown": len(items),
+        "filtered_disabled": filtered_disabled,
         "active": active,
         "resolved": len(items) - active,
         "by_severity": {SEVERITY_KEYS[code]: by_severity[code] for code in sorted(by_severity, reverse=True)},
