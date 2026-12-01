@@ -180,10 +180,10 @@ class FakeZabbix:
             if params.get("countOutput"):
                 return str(len(hosts))
             result = [{k: host[k] for k in params.get("output", ["hostid"]) if k != "extend"} for host in hosts]
-            if params.get("selectGroups"):
+            if params.get("selectHostGroups"):
                 names = {group["groupid"]: group["name"] for group in self.groups}
                 for entry, host in zip(result, hosts):
-                    entry["groups"] = [{"groupid": g, "name": names.get(g, g)} for g in host.get("groups", [])]
+                    entry["hostgroups"] = [{"groupid": g, "name": names.get(g, g)} for g in host.get("groups", [])]
             return result
 
         if method == "hostgroup.get":
@@ -486,7 +486,7 @@ def main() -> int:
     check.eq(data["problems"][2]["groups"], ["Linux servers"], "группы в JSON: K601-FS02")
     check.eq(data["problems"][0]["groups"], ["Linux servers", "Discovered hosts"], "группы в JSON: K601-DB01, две группы")
     check.has(text, "• Группы: Linux servers", "группы в текстовом отчёте")
-    check.that(any(call.get("selectGroups") for call in calls_of("host.get")), "host.get с selectGroups вызван для обогащения")
+    check.that(any(call.get("selectHostGroups") for call in calls_of("host.get")), "host.get с selectHostGroups вызван для обогащения")
     # Поведение по умолчанию: без include_json JSON-сообщения в ответе нет.
     # (отдельный вызов после проверки счётчиков: он добавит свои trigger.get/problem.get)
     default_messages = list(executor.invoke_tool(session, ToolInvokeRequest(user_id="checks", provider=PROVIDER, tool="get_zabbix_problems", credentials=dict(creds), tool_parameters={})))

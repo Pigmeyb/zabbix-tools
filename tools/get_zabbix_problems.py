@@ -291,19 +291,21 @@ class GetZabbixProblemsTool(ZabbixToolMixin, Tool):
             return [], filtered_disabled
 
         # Группы хостов для колонки «Группа хостов» и JSON.
-        host_ids = sorted({str(host.get("hostid")) for host in host_by_trigger.values() if host.get("hostid")})
+        # ВАЖНО: на Zabbix 6.0+ параметр называется selectHostGroups (selectGroups
+        # молча игнорируется), а поле в ответе — hostgroups.
+        host_ids = sorted({h["hostid"] for h in host_by_trigger.values() if h.get("hostid")})
         groups_by_host: dict[str, str] = {}
         if host_ids:
             hosts = client.call(
                 "host.get",
-                {"hostids": host_ids, "output": ["hostid"], "selectGroups": ["name"]},
+                {"hostids": host_ids, "output": ["hostid"], "selectHostGroups": ["name"]},
             )
             for host in hosts or []:
                 if not isinstance(host, dict) or not host.get("hostid"):
                     continue
                 names = [
                     str(group.get("name") or "")
-                    for group in host.get("groups") or []
+                    for group in host.get("hostgroups") or []
                     if isinstance(group, dict) and group.get("name")
                 ]
                 groups_by_host[str(host["hostid"])] = ", ".join(names)
