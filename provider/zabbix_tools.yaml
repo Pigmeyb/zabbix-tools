@@ -4,7 +4,7 @@ identity:
   label:
     en_US: Zabbix Tools
   description:
-    en_US: Send custom events to Zabbix trapper items and analyze current or historical problems.
+    en_US: Send custom events to Zabbix, analyze current or historical problems, and acknowledge, close, re-rate or suppress them.
   icon: icon.svg
   tags:
     - utilities
@@ -41,6 +41,7 @@ credentials_for_provider:
 tools:
   - tools/send_zabbix_event.yaml
   - tools/get_zabbix_problems.yaml
+  - tools/update_zabbix_problems.yaml
 extra:
   python:
     source: provider/zabbix_tools.py

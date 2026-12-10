@@ -1,11 +1,11 @@
-version: 0.1.4
+version: 0.2.0
 type: plugin
 author: pigmeyb
 name: zabbix_tools
 label:
   en_US: Zabbix Tools
 description:
-  en_US: Send custom events to Zabbix and analyze current or historical problems.
+  en_US: Send custom events to Zabbix, analyze current or historical problems, acknowledge, close, re-rate or suppress them.
 created_at: "2026-11-26T00:00:00Z"
 icon: icon.svg
 tags:

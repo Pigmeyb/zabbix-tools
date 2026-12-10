@@ -1,0 +1,144 @@
+identity:
+  name: update_zabbix_problems
+  author: pigmeyb
+  label:
+    en_US: Update problems
+description:
+  human:
+    en_US: Acknowledge, close, re-rate severity or suppress active Zabbix problems by host(s), host group or problem name.
+  llm: >
+    ЕДИНСТВЕННЫЙ инструмент для ОБНОВЛЕНИЯ проблем Zabbix (event.acknowledge): подтвердить
+    (acknowledge), закрыть (close), изменить серьёзность (new_severity), скрыть на время
+    (suppress_for) и/или оставить комментарий (message). Цели задаются фильтрами: host
+    (можно несколько имён через запятую), hostgroup (частичное имя, включая вложенные
+    группы) и problem_contains (подстрока в имени проблемы). Обрабатываются только
+    АКТИВНЫЕ (нерешённые) проблемы — это запись в Zabbix, изменения применяются сразу.
+    Используй его ВМЕСТО MCP-инструмента event_acknowledge. Если совпало больше limit
+    проблем, ничего не меняется — верни уточняющий вопрос или подними limit. Для закрытия
+    с комментарием достаточно close=true + message. suppress_for принимает длительность
+    («2h», «30m», «два часа») или «навсегда» (бессрочно). close и suppress_for вместе
+    запрещены. Если хост или группа не найдены — уточни имя у пользователя, не выдумывай.
+parameters:
+  - name: host
+    type: string
+    required: false
+    label:
+      en_US: Host(s)
+    human_description:
+      en_US: One or several host names (technical or visible), comma-separated.
+    llm_description: >
+      Одно или несколько имён хостов через запятую (техническое Host name или видимое имя,
+      например «SSE-GW01» или «SSE-GW01, SSE-AP03»). Имеет приоритет над hostgroup.
+      Если не заданы ни host, ни hostgroup — обновляются ВСЕ активные проблемы (опасно,
+      уточни у пользователя).
+    form: llm
+  - name: hostgroup
+    type: string
+    required: false
+    label:
+      en_US: Host group
+    human_description:
+      en_US: Partial host group name, case-insensitive; nested groups are included.
+    llm_description: >
+      Фрагмент имени группы хостов (регистронезависимо). Обновляются проблемы всех групп,
+      в имени которых есть эта подстрока, включая вложенные (например, «СПС» покрывает
+      «СПС» и «СПС/Фиолент»). Игнорируется, если задан host.
+    form: llm
+  - name: problem_contains
+    type: string
+    required: false
+    label:
+      en_US: Problem name contains
+    human_description:
+      en_US: Only update problems whose name contains this substring (e.g. "Link down").
+    llm_description: >
+      Обновлять только проблемы, в имени которых встречается эта подстрока
+      (регистронезависимо), например «Link down». Не задано — все активные проблемы цели.
+    form: llm
+  - name: severities
+    type: string
+    required: false
+    label:
+      en_US: Severities
+    human_description:
+      en_US: Comma-separated severity filter of the problems to update.
+    llm_description: >
+      Фильтр обновляемых проблем по текущей серьёзности: not_classified, information,
+      warning, average, high, disaster (через запятую). Не задан — все уровни.
+    form: llm
+  - name: message
+    type: string
+    required: false
+    label:
+      en_US: Message
+    human_description:
+      en_US: Comment to attach to the acknowledgment/close.
+    llm_description: >
+      Комментарий, который попадёт в историю проблемы в Zabbix (например, «Переключение
+      рабочих мест»). Если действие есть, а комментарий не задан, подставляется служебный
+      текст. Комментарий без остальных действий просто добавляет запись в историю.
+    form: llm
+  - name: acknowledge
+    type: boolean
+    required: false
+    default: false
+    label:
+      en_US: Acknowledge
+    human_description:
+      en_US: Mark the problems as acknowledged.
+    llm_description: >
+      true — подтвердить проблемы (акция Acknowledge в Zabbix).
+    form: llm
+  - name: close
+    type: boolean
+    required: false
+    default: false
+    label:
+      en_US: Close
+    human_description:
+      en_US: Close the problems manually.
+    llm_description: >
+      true — закрыть проблемы вручную (даже если триггер всё ещё в состоянии PROBLEM;
+      при новом срабатывании триггера проблема появится снова). Несовместимо с suppress_for.
+    form: llm
+  - name: new_severity
+    type: string
+    required: false
+    label:
+      en_US: New severity
+    human_description:
+      en_US: New severity for the problems, e.g. "information".
+    llm_description: >
+      Новый уровень серьёзности проблем: not_classified, information, warning, average,
+      high, disaster (или число 0–5). Один уровень. Например, «измени на информационные»
+      → information.
+    form: llm
+  - name: suppress_for
+    type: string
+    required: false
+    label:
+      en_US: Suppress for
+    human_description:
+      en_US: Suppress the problems for this duration, e.g. "2h", "30m", "навсегда".
+    llm_description: >
+      Скрыть (suppress) проблемы на период от текущего момента: длительность «2h», «45m»,
+      «1d», «2 ч 30 мин» или «навсегда» (бессрочно). Несовместимо с close.
+    form: llm
+  - name: limit
+    type: number
+    required: false
+    default: 100
+    min: 1
+    max: 500
+    label:
+      en_US: Limit
+    human_description:
+      en_US: Maximum number of problems to update in one call, 1–500.
+    llm_description: >
+      Сколько максимум проблем можно обновить за вызов (по умолчанию 100). Если под условие
+      попало больше — инструмент ОТКАЗЫВАЕТСЯ что-либо менять и просит сузить фильтр;
+      это защита от случайной смены статуса всей инфраструктуры.
+    form: llm
+extra:
+  python:
+    source: tools/update_zabbix_problems.py

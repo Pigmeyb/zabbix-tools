@@ -116,6 +116,36 @@ class ZabbixClient:
         item = {"host": host, "key": key, "value": value, "clock": clock or int(time.time())}
         return _parse_push_result(self.call("history.push", [item]), key)
 
+    def acknowledge_events(
+        self,
+        eventids: "list[str]",
+        action: int,
+        message: str = "",
+        severity: int | None = None,
+        suppress_until: int | None = None,
+    ) -> "list[str]":
+        """event.acknowledge: подтверждает/закрывает/меняет серьёзность/скрывает проблемы.
+
+        action — битовая маска Zabbix: 1=закрыть, 2=подтвердить, 4=добавить сообщение,
+        8=сменить серьёзность, 32=скрыть (Zabbix 6.2+, нужен suppress_until; 0 — бессрочно).
+        Возвращает список id реально обновлённых событий (Zabbix отвечает
+        «{"eventids": [...]}»; формат ответа разбираем устойчиво).
+        """
+        params: dict[str, Any] = {"eventids": [str(eventid) for eventid in eventids], "action": action}
+        if message:
+            params["message"] = message
+        if severity is not None:
+            params["severity"] = int(severity)
+        if suppress_until is not None:
+            params["suppress_until"] = int(suppress_until)
+        result = self.call("event.acknowledge", params)
+        if isinstance(result, dict):
+            ids = result.get("eventids") or result.get("acknowledgeids") or []
+            return [str(eventid) for eventid in ids] if isinstance(ids, list) else []
+        if isinstance(result, list):
+            return [str(eventid) for eventid in result]
+        return []
+
     def _request(self, method: str, params: Any, with_auth: bool) -> dict:
         self._request_id += 1
         headers = {"Content-Type": "application/json-rpc"}

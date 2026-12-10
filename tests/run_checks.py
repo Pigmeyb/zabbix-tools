@@ -53,6 +53,7 @@ class FakeZabbix:
         self.calls: list[dict[str, Any]] = []
         self.paths: list[str] = []
         self.pushed: list[dict[str, Any]] = []
+        self.acks: list[dict[str, Any]] = []
         h = self.now
         self.hosts = [
             {"hostid": "101", "host": "K601-FS02", "name": "K601-FS02 (Файловый сервер)", "groups": ["1"],
@@ -155,6 +156,14 @@ class FakeZabbix:
             item["acknowledges"] = [
                 {k: v for k, v in ack.items() if fields == "extend" or k in fields} for ack in event.get("acknowledges", [])
             ]
+        if "selectHosts" in params:
+            fields = params["selectHosts"] if isinstance(params["selectHosts"], list) else ["hostid", "host", "name"]
+            host_ids = self.hostids_for(event)
+            item["hosts"] = [
+                {field: str(host.get(field, "")) for field in fields}
+                for host in self.hosts
+                if host["hostid"] in host_ids
+            ]
         return item
 
     def dispatch(self, method: str, params: Any) -> Any:
@@ -229,6 +238,38 @@ class FakeZabbix:
                 for tid, trigger in self.triggers.items()
                 if tid in ids and (not params.get("monitored") or trigger.get("enabled", True))
             ]
+
+        if method == "event.acknowledge":
+            ids = {str(x) for x in params.get("eventids", [])}
+            action = int(params.get("action", 0) or 0)
+            if not ids:
+                raise RpcError(-32602, "Invalid params.", 'Missing parameter "/eventids".')
+            if action & 1 and action & 32:
+                raise RpcError(-32602, "Invalid params.", 'Invalid parameter "/action": close and suppress conflict.')
+            if action & 4 and not str(params.get("message", "")).strip():
+                raise RpcError(-32602, "Invalid params.", 'Invalid parameter "/message": cannot be empty.')
+            if action & 32 and "suppress_until" not in params:
+                raise RpcError(-32602, "Invalid params.", 'Missing parameter "/suppress_until".')
+            found = [
+                event for event in self.events
+                if event["eventid"] in ids and event["source"] == 0 and event["value"] == 1 and event["r_clock"] == "0"
+            ]
+            if len(found) != len(ids):
+                raise RpcError(-32602, "Invalid params.", "No permissions to referred object or it does not exist!")
+            for event in found:
+                self.acks.append(
+                    {"eventid": event["eventid"], "action": action, "message": params.get("message", ""),
+                     "severity": params.get("severity"), "suppress_until": params.get("suppress_until")}
+                )
+                if action & 2:  # acknowledge
+                    event["acknowledged"] = "1"
+                if action & 8:  # смена серьёзности
+                    event["severity"] = str(params.get("severity", event["severity"]))
+                if action & 32:  # suppress
+                    event["suppressed"] = "1"
+                if action & 1:  # close
+                    event["r_clock"] = str(self.now)
+            return {"eventids": [event["eventid"] for event in found]}
 
         if method == "history.push":
             data = []
@@ -372,7 +413,7 @@ def main() -> int:
     session = Session.empty_session()
     check.eq(sorted(registration.tools_mapping), [PROVIDER], "провайдер")
     provider_config, provider_cls, tools = registration.tools_mapping[PROVIDER]
-    check.eq(sorted(tools), ["get_zabbix_problems", "send_zabbix_event"], "инструменты")
+    check.eq(sorted(tools), ["get_zabbix_problems", "send_zabbix_event", "update_zabbix_problems"], "инструменты")
     check.that(any(asset.filename == "icon.svg" for asset in registration.files), "_assets/icon.svg загружен")
     check.eq(sorted(cred.name for cred in provider_config.credentials_schema), sorted(["zabbix_api_token", "zabbix_url", "timezone"]), "поля credentials")
     check.eq(next(c.default for c in provider_config.credentials_schema if c.name == "timezone"), "Europe/Moscow", "часовой пояс по умолчанию")
@@ -756,7 +797,93 @@ def main() -> int:
     failed(text, data, "непредвиденная ошибка")
     tool_cls._load = original_load
 
-    print("\n[13] Адрес API")
+    print("\n[13] Обновление проблем (event.acknowledge)")
+    # Данные как в примерах пользователя: группа «СПС» с вложенной «СПС/Фиолент» и хост SSE-GW01.
+    fake.groups.append({"groupid": "5", "name": "СПС"})
+    fake.groups.append({"groupid": "6", "name": "СПС/Фиолент"})
+    fake.hosts.append({"hostid": "110", "host": "SSE-GW01", "name": "SSE-GW01 (шлюз)", "groups": ["5", "6"], "items": {}})
+    fake.triggers["210"] = {"triggerid": "210", "description": "Interface ether1(): Link down", "hosts": ["110"]}
+    fake.triggers["211"] = {"triggerid": "211", "description": "SNAT pool is almost exhausted", "hosts": ["110"]}
+
+    def add_active(eid: int, trigger: str, name: str, severity: int, clock: int) -> dict[str, Any]:
+        event = {"eventid": str(eid), "source": 0, "object": 0, "objectid": trigger, "value": 1, "name": name,
+                 "severity": str(severity), "clock": str(clock), "ns": "0", "acknowledged": "0", "suppressed": "0",
+                 "opdata": "", "acknowledges": [], "r_clock": "0", "r_eventid": "0"}
+        fake.events.append(event)
+        return event
+
+    ev_link = add_active(1101, "210", "Interface ether1(): Link down", 4, h - 600)
+    ev_snat = add_active(1102, "211", "SNAT pool is almost exhausted (used > 90%)", 3, h - 300)
+
+    # Пример 2: только «Link down» хоста → information.
+    text, data = invoke("update_zabbix_problems", {"host": "SSE-GW01", "problem_contains": "Link down", "new_severity": "information"})
+    acks = calls_of("event.acknowledge")
+    check.eq(len(acks), 1, "severity: один вызов event.acknowledge")
+    check.eq(sorted(acks[0]["eventids"]), ["1101"], "severity: только Link down (не SNAT)")
+    check.eq(acks[0]["action"], 12, "severity: маска 8|4 (смена + сообщение)")
+    check.eq(acks[0]["severity"], 1, "severity: information = 1")
+    check.eq(ev_link["severity"], "1", "MOCK: серьёзность применена")
+    check.eq(ev_snat["severity"], "3", "MOCK: SNAT не тронут")
+    check.eq((data["success"], data["matched"], data["updated"]), (True, 1, ["1101"]), "severity: JSON")
+    check.has(text, "🔧 Обновлено проблем на хосте(ах) «SSE-GW01»: 1 проблема", "severity: заголовок отчёта")
+    check.has(text, "→ Информация", "severity: действие в отчёте")
+
+    # Пример 3: suppress всех проблем группы «СПС» (частичное имя + вложенная) на два часа.
+    text, data = invoke("update_zabbix_problems", {"hostgroup": "спс", "suppress_for": "2h"})
+    acks = calls_of("event.acknowledge")
+    check.eq(sorted(acks[0]["eventids"]), ["1101", "1102"], "suppress: обе проблемы СПС (включая вложенную группу)")
+    check.eq(acks[0]["action"], 36, "suppress: маска 32|4")
+    check.that(abs(int(acks[0]["suppress_until"]) - (time.time() + 7200)) <= 15, "suppress: до now+2ч")
+    check.eq((ev_link["suppressed"], ev_snat["suppressed"]), ("1", "1"), "MOCK: подавлены")
+    check.eq((data["matched"], sorted(data["updated"])), (2, ["1101", "1102"]), "suppress: JSON")
+    check.has(text, "скрыты (suppress) на 2 ч 0 мин", "suppress: действие в отчёте")
+
+    # Пример 1: подтвердить и закрыть все события хоста с комментарием.
+    text, data = invoke("update_zabbix_problems", {"host": "SSE-GW01", "acknowledge": True, "close": True, "message": "Переключение рабочих мест"})
+    acks = calls_of("event.acknowledge")
+    check.eq(acks[0]["action"], 7, "ack+close: маска 1|2|4")
+    check.eq(acks[0]["message"], "Переключение рабочих мест", "ack+close: комментарий передан")
+    check.eq((ev_link["acknowledged"], ev_snat["acknowledged"]), ("1", "1"), "MOCK: подтверждены")
+    check.that(ev_link["r_clock"] != "0" and ev_snat["r_clock"] != "0", "MOCK: закрыты (r_clock)")
+    check.eq(data["matched"], 2, "ack+close: JSON")
+    check.has(text, "закрыты", "ack+close: действие в отчёте")
+
+    # Ошибки — до обращения к event.acknowledge.
+    text, data = invoke("update_zabbix_problems", {"host": "K601-FS02"})
+    check.has(text, "Не указано ни одного действия", "без действия — ошибка")
+    failed(text, data, "без действия")
+    check.eq(calls_of("event.acknowledge"), [], "без действия: записи нет")
+    text, data = invoke("update_zabbix_problems", {"host": "K601-FS02", "close": True, "suppress_for": "1h"})
+    check.has(text, "close и suppress_for исключают друг друга", "close+suppress — ошибка")
+    failed(text, data, "close+suppress")
+    text, data = invoke("update_zabbix_problems", {"host": "no-such-host", "acknowledge": True})
+    check.has(text, "не найдены в Zabbix", "несуществующий хост")
+    failed(text, data, "хост не найден")
+    text, data = invoke("update_zabbix_problems", {"hostgroup": "нет-такой-группы", "acknowledge": True})
+    check.has(text, "Групп хостов с «нет-такой-группы»", "несуществующая группа")
+    check.eq(calls_of("event.acknowledge"), [], "ошибки фильтров: ни одной записи")
+
+    # limit: под условие больше, чем разрешено — отказ без записей.
+    text, data = invoke("update_zabbix_problems", {"host": "K601-FS02", "close": True, "limit": 1})
+    check.has(text, "это больше limit=1. Ничего не изменено", "limit превышен: отказ")
+    failed(text, data, "limit превышен")
+    check.eq(calls_of("event.acknowledge"), [], "limit превышен: записей нет")
+    check.that(all(ev["r_clock"] == "0" for ev in fake.events if ev["eventid"] in ("1001", "1004")), "limit превышен: проблемы не закрыты")
+
+    # Нет подходящих активных проблем — успех, но пусто.
+    text, data = invoke("update_zabbix_problems", {"host": "SSE-GW01", "acknowledge": True})
+    check.has(text, "не найдено — ничего не изменено", "все уже закрыты: пустой результат")
+    check.eq((data["success"], data["matched"]), (True, 0), "пустой результат: JSON")
+
+    # Отказ Zabbix при применении — честно сообщается, success=false.
+    fake.override["event.acknowledge"] = RpcError(-32602, "Invalid params.", "No permissions to referred object or it does not exist!")
+    text, data = invoke("update_zabbix_problems", {"host": "K601-DB01", "acknowledge": True})
+    check.has(text, "⚠️ Ошибки применения", "отказ API отражён в отчёте")
+    check.eq(data["success"], False, "отказ API: success=false")
+    check.eq(data["updated"], [], "отказ API: updated пуст")
+    del fake.override["event.acknowledge"]
+
+    print("\n[14] Адрес API")
     cases = {
         "http://host": "http://host/api_jsonrpc.php",
         "https://host/": "https://host/api_jsonrpc.php",
@@ -768,9 +895,9 @@ def main() -> int:
     for given, expected in cases.items():
         check.eq(api_module.normalize_api_url(given), expected, f"normalize_api_url({given!r})")
 
-    # ---- 14. Реальный сервер (только чтение) ---------------------------------------------
+    # ---- 15. Реальный сервер (только чтение) ---------------------------------------------
     if args.real:
-        print("\n[14] Реальный Zabbix (read-only)")
+        print("\n[15] Реальный Zabbix (read-only)")
         source = open(args.real[1], encoding="utf-8").read()
         token = re.search(r'self\.zabbix_token\s*=\s*\(\s*"([0-9a-f]+)"', source).group(1)
         real_creds = {"zabbix_url": args.real[0], "zabbix_api_token": token, "timezone": "Europe/Moscow"}
