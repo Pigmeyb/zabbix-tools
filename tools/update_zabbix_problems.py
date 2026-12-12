@@ -80,6 +80,7 @@ class _Options:
     suppress_seconds: int | None = None  # None — не скрывать; 0 — бессрочно
     limit: int = DEFAULT_LIMIT
     action: int = 0
+    skipped_disabled: int = 0  # проблемы отключённых триггеров/немониторимых хостов
 
 
 def _parse_severity_one(value: Any) -> int | None:
@@ -169,13 +170,18 @@ class UpdateZabbixProblemsTool(ZabbixToolMixin, Tool):
             scope_label = self._describe_scope(options.hosts, options.hostgroup)
             problems = self._load_problems(client, options)
             if not problems:
+                skipped_note = (
+                    f" 🚫 Пропущено по отключённым триггерам/хостам: {options.skipped_disabled}."
+                    if options.skipped_disabled
+                    else ""
+                )
                 yield self.create_text_message(
-                    f"✅ Активных проблем {scope_label} под условие обновления не найдено — ничего не изменено. "
+                    f"✅ Активных проблем {scope_label} под условие обновления не найдено — ничего не изменено.{skipped_note} "
                     f"Часовой пояс: {tz}."
                 )
                 yield self.create_json_message(
                     {"success": True, "scope": scope_label, "actions": _actions_description(options),
-                     "matched": 0, "updated": [], "errors": []}
+                     "matched": 0, "skipped_disabled": options.skipped_disabled, "updated": [], "errors": []}
                 )
                 return
             if len(problems) > options.limit:
@@ -205,9 +211,10 @@ class UpdateZabbixProblemsTool(ZabbixToolMixin, Tool):
 
     def _load_problems(self, client: ZabbixClient, options: _Options) -> list[dict]:
         """Активные проблемы в выбранной области + фильтры по имени и серьёзности."""
+        # ВАЖНО: problem.get НЕ принимает selectHosts (в отличие от event.get) — это ошибка
+        # на реальном сервере. Хост берём из trigger.get по objectid, как в get_zabbix_problems.
         params: dict[str, Any] = {
             "output": _EVENT_FIELDS,
-            "selectHosts": ["hostid", "host", "name"],
             "source": 0,  # проблемы триггеров — как в «Monitoring → Problems»
             "object": 0,
             "sortfield": ["eventid"],
@@ -220,19 +227,39 @@ class UpdateZabbixProblemsTool(ZabbixToolMixin, Tool):
         problems = client.call("problem.get", params)
         if not isinstance(problems, list):
             raise ZabbixApiError("Zabbix API вернул неожиданный ответ на problem.get.")
+        problems = [event for event in problems if isinstance(event, dict)]
+
+        # Хосты и отсев проблем отключённых триггеров/немониторимых хостов (monitored=True).
+        trigger_ids = sorted({str(event["objectid"]) for event in problems if event.get("objectid")})
+        host_by_trigger: dict[str, dict] = {}
+        if trigger_ids:
+            triggers = client.call(
+                "trigger.get",
+                {
+                    "triggerids": trigger_ids,
+                    "output": ["triggerid"],
+                    "selectHosts": ["hostid", "host", "name"],
+                    "monitored": True,
+                },
+            )
+            host_by_trigger = {
+                str(trigger["triggerid"]): trigger["hosts"][0]
+                for trigger in triggers or []
+                if isinstance(trigger, dict) and trigger.get("hosts")
+            }
+        options.skipped_disabled = sum(1 for event in problems if str(event.get("objectid")) not in host_by_trigger)
 
         items: list[dict] = []
         for event in problems:
-            if not isinstance(event, dict):
-                continue
             name = str(event.get("name") or "").strip()
             if options.problem_contains and options.problem_contains not in name.lower():
                 continue
             code = max(0, min(len(SEVERITY_NAMES) - 1, _to_int(event.get("severity"))))
             if options.severities and code not in options.severities:
                 continue
-            hosts_list = [host for host in event.get("hosts") or [] if isinstance(host, dict)]
-            host = hosts_list[0] if hosts_list else {}
+            if str(event.get("objectid")) not in host_by_trigger:
+                continue  # отключённый триггер / не мониторится — не обновляем
+            host = host_by_trigger.get(str(event.get("objectid")), {})
             items.append(
                 {
                     "eventid": str(event.get("eventid", "")),
@@ -327,6 +354,10 @@ class UpdateZabbixProblemsTool(ZabbixToolMixin, Tool):
             f"🔧 Обновлено проблем {scope_label}: {plural(len(updated), 'проблема', 'проблемы', 'проблем')} "
             f"(действия: {_actions_description(options)})."
         ]
+        if options.skipped_disabled:
+            lines.append(
+                f"🚫 Пропущено по отключённым триггерам/хостам: {options.skipped_disabled} — не обновлены."
+            )
         for item in problems[:REPORT_SHOWN]:
             marks = []
             if options.close:
@@ -374,6 +405,7 @@ class UpdateZabbixProblemsTool(ZabbixToolMixin, Tool):
             },
             "timezone": str(tz),
             "matched": len(problems),
+            "skipped_disabled": options.skipped_disabled,
             "updated": sorted(updated),
             "failed": [item["eventid"] for item in problems if item["eventid"] not in updated_set],
             "errors": errors,

@@ -204,6 +204,9 @@ class FakeZabbix:
 
         if method in ("problem.get", "event.get"):
             problem_view = method == "problem.get"
+            if problem_view and "selectHosts" in params:
+                # Как на реальном сервере: selectHosts поддерживается только event.get.
+                raise RpcError(-32602, "Invalid params.", 'Unexpected parameter "/selectHosts".')
             if not problem_view:
                 for forbidden in ("recent", "problem_from", "problem_till"):
                     if forbidden in params:
@@ -874,6 +877,17 @@ def main() -> int:
     text, data = invoke("update_zabbix_problems", {"host": "SSE-GW01", "acknowledge": True})
     check.has(text, "не найдено — ничего не изменено", "все уже закрыты: пустой результат")
     check.eq((data["success"], data["matched"]), (True, 0), "пустой результат: JSON")
+
+    # Хосты берутся из trigger.get (problem.get не принимает selectHosts — как на реальном сервере);
+    # проблема отключённого триггера (1011) не обновляется и раскрыта в отчёте.
+    text, data = invoke("update_zabbix_problems", {"host": "K601-DB01", "severities": "disaster", "acknowledge": True})
+    acks = calls_of("event.acknowledge")
+    check.eq(len(acks), 1, "host по триггерам: один вызов event.acknowledge")
+    check.eq(acks[0]["eventids"], ["1002"], "host по триггерам: только активная disaster, без 1011 (disabled trigger)")
+    check.that(all("selectHosts" not in call for call in calls_of("problem.get")), "problem.get без selectHosts (реальный сервер его отклоняет)")
+    check.eq(data["skipped_disabled"], 1, "счётчик пропущенных по отключённым триггерам")
+    check.has(text, "🚫 Пропущено по отключённым триггерам/хостам: 1", "пропущенные видны в отчёте")
+    check.eq(fake.events[[e["eventid"] for e in fake.events].index("1011")]["acknowledged"], "0", "1011 не тронута")
 
     # Отказ Zabbix при применении — честно сообщается, success=false.
     fake.override["event.acknowledge"] = RpcError(-32602, "Invalid params.", "No permissions to referred object or it does not exist!")
